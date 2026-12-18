@@ -3,6 +3,12 @@ package admc;
 import java.util.Map;
 import java.util.TreeMap;
 
+/**
+ * A consistent hashing ring that decides which cache node each key is
+ * assigned to. Each node is placed at many points on the ring (virtual
+ * nodes), and a key is assigned to the first node clockwise from the key's
+ * position, wrapping around to the start of the ring if needed.
+ */
 public class HashRing {
     private final TreeMap<Long, String> ring = new TreeMap<>();
 
