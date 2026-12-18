@@ -2,7 +2,7 @@
 
 A Java caching engine for comparing cache eviction policies under realistic, skewed workloads. The long-term goal is a cache that adapts its eviction strategy to changing traffic patterns and partitions media across multiple nodes.
 
-**Status:** early stage. Single-node eviction policies and benchmarking (hit rate, latency and throughput) are implemented. The adaptive policy and the distributed layer are being designed.
+**Status:** single-node eviction policies and benchmarking (hit rate, latency and throughput) are implemented, along with consistent hashing in a single process. Next: measuring how evenly keys are spread across nodes, then running each node as a separate process over HTTP.
 
 ## What's implemented
 
@@ -15,6 +15,7 @@ A Java caching engine for comparing cache eviction policies under realistic, ske
     - **p50 and p99 latency** per request, timed with `System.nanoTime()`
     - **throughput** in requests per second
 - **Simulated origin fetch:** each cache miss waits 1 ms (configurable) to imitate fetching from a slower backing store, so a policy's hit rate shows up in its latency and throughput.
+- **Consistent hashing ring:** assigns keys to cache nodes using a `TreeMap` ring with virtual nodes and MurmurHash3's finalizer. See [Consistent hashing](#consistent-hashing).
 
 ## Results
 
@@ -59,6 +60,23 @@ Because almost all of the run time is spent waiting on misses, the throughput di
 
 p99 is about the same for both policies with the delay on, because the slowest 1% of requests are misses for both, and a miss takes as long as the fetch.
 
+## Consistent hashing
+
+`HashRing` assigns each key to a cache node. Each node is placed at 100 points on a ring (virtual nodes), and a key goes to the first node clockwise from its hash, using MurmurHash3's 64-bit finalizer. Everything runs in one process for now; the nodes are names (not separate servers).
+
+### Keys moved when adding a 5th node
+
+100,000 keys, 4 nodes -> 5 nodes, 100 virtual nodes per node.
+
+| Method | Keys moved |
+|---|---|
+| Consistent hashing | 15.9% |
+| Modulo (`hash % N`) | 80.0% |
+
+**Consistent hashing:** every key that moves goes to the new node, so the share that moves is the new node's share of all keys. The ideal is 1/5 = 20%. Getting 15.9% means node-5 received a bit less than its fair share, because of where its 100 points happened to land.
+
+**Modulo:** a key only stays if `h mod 4` equals `h mod 5`, which happens for 4 out of every 20 hash values, so exactly 80% move. In general, going from N to N+1 nodes moves N/(N+1) of keys, so modulo gets worse as the cluster grows.
+
 ## Reading the output
 
 The benchmark prints a short legend, then one line per policy:
@@ -82,9 +100,12 @@ Requires **Java 16 or later** (the code uses records and text blocks).
 ```bash
 javac -d out src/admc/*.java
 java -cp out admc.Benchmark
+java -cp out admc.RemapExperiment
 ```
 
 With the default 1 ms fetch delay, a full run takes about 15–20 minutes, because every miss waits. For a quick hit-rate-only run, set `ORIGIN_DELAY_MS` to 0 at the top of `Benchmark.java`; the run then takes a few seconds.
+
+`RemapExperiment` measures how many keys move when a node is added, and runs in a few seconds.
 
 **IntelliJ:** if the project doesn't build after cloning, right-click `src` and choose **Mark Directory as → Sources Root**.
 
@@ -98,10 +119,13 @@ With the default 1 ms fetch delay, a full run takes about 15–20 minutes, becau
 
 ## Next steps
 
+## Next steps
+
+- **Load balance:** measure how evenly keys spread across nodes with 1 to 1,000 virtual nodes per node.
+- **Distributed layer:** run each cache node as a separate process communicating over HTTP, routed with `HashRing`, and test what happens when a node fails.
 - **Media chunks:** cache pieces of a track (equivalent to the segments used in HLS/DASH streaming) instead of whole tracks, since listeners skip and the opening chunks are played most.
-- **LFU allocation:** remove empty frequency buckets and reduce `Integer` boxing, which add garbage-collection work and are a likely cause of LFU's more variable p99.
 - **Adaptive policy:** track workload signals, such as the share of one-off requests and shifts in popularity, and adjust the balance between recency and frequency as traffic changes.
 - **More workloads:** add shifting-popularity and scan-heavy (crawler-style) workloads, where LFU's advantage is expected to shrink or reverse.
 - **More policies:** implement newer policies such as SIEVE and S3-FIFO and compare them against LRU and LFU.
-- **Distributed layer:** partition media chunks across multiple nodes using consistent hashing, minimising key redistribution when nodes join or leave.
+- **LFU allocation:** remove empty frequency buckets and reduce `Integer` boxing, which add garbage-collection work and are a likely cause of LFU's more variable p99.
 - **Tests:** JUnit tests for eviction order and edge cases.
